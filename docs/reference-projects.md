@@ -17,7 +17,7 @@ They are inspiration and contrast points, not source material to copy.
 - Local cache: `C:\Users\lucas\.opensrc\repos\github.com\SqueezeAILab\LLMCompiler\main`
 - Shape: planner, task fetching unit, and executor for parallel function calling.
 - Useful lesson: task streaming and dependency-aware execution are central to speed, not just batching.
-- Boundary for us: it is a research/framework implementation around LLM planning. `tool-call-compiler` should keep the deterministic compiler/runtime as the product surface, with LLM planning as one input path.
+- Boundary for us: it is a research/framework implementation around LLM planning. `tool-call-compiler` keeps the deterministic compiler/runtime as the research surface, with LLM planning as one input path.
 
 ## Positioning
 

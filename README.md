@@ -1,13 +1,46 @@
 # Tool Call Compiler
 
-An effect-aware optimizing compiler/runtime for agent tool calls.
+> [!WARNING]
+> **Scientific research project — not production software.**
+>
+> This repository is an experimental study of effect-aware compilation and
+> execution of agent tool-call graphs. It is not a transparent accelerator for
+> Codex, Claude, Kimi, or other existing agent CLIs, and it should not be used
+> in production. A wrapper cannot optimize calls that a host has already
+> dispatched; meaningful end-to-end gains require control of the agent loop
+> before tool execution. The implementation has not been independently
+> security-audited or validated for production reliability.
+>
+> Read the [project postmortem](POSTMORTEM.md) before evaluating or using the
+> code.
+
+An effect-aware optimizing compiler/runtime built as a scientific study of
+agent tool calls.
+
+## Research status
+
+The compiler, planner, adapters, schemas, and test suite are working research
+artifacts. They demonstrate how a trusted host can lower a model-authored
+program into a validated DAG and apply conservative optimizations.
+
+They do **not** demonstrate that an external wrapper can make arbitrary agent
+tool use faster. Native tools owned by an agent CLI — shell, filesystem,
+search, editing, tests, browser actions — do not pass through this runtime
+unless the host explicitly delegates them to it. Calling the compiler is
+otherwise an optional extra path whose planning and retrieval overhead may
+erase the benefit.
+
+No production support, stability guarantee, security assurance, or universal
+speedup claim is provided. The repository remains public so the implementation,
+benchmarks, and negative architectural result can be studied and reproduced.
 
 The project retrieves a small trusted tool catalog, lowers a compact
 model-authored program into a validated execution graph, applies safe
 optimization passes, executes through adapters with a dependency-driven
 scheduler, and returns one minimal structured result.
 
-Operationally, the product is one composite tool call between two LLM turns:
+In a host that deliberately integrates it before dispatch, the experimental
+flow is one composite tool call between two LLM turns:
 
 ```text
 LLM -> retrieve catalog -> compact program -> compiled graph -> minimal result
@@ -68,6 +101,9 @@ blocks optimization, and failures return partial results. See
 - `schemas/` — public JSON Schemas (single source of truth).
 
 ## Try it
+
+These commands exercise the research implementation locally. They are not
+deployment instructions.
 
 ```powershell
 cargo run -p tool-compiler-cli -- run examples/sequential-ref.json

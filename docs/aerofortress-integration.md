@@ -13,7 +13,7 @@ Why:
 
 ## Versioning Strategy
 
-Open source packages remain the product boundary:
+Open source packages remain the implementation boundary:
 
 1. Publish Rust crates and the TypeScript SDK from this repo.
 2. Pin AeroFortress to released crate versions when the crates are public.

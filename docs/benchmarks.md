@@ -62,7 +62,7 @@ compiled result to the caller.
 
 ## Interpreting Results
 
-Wall-clock speed is only one metric. The product value is strongest when the
+Wall-clock speed is only one metric. The research value is strongest when the
 compiled run also reduces model-visible calls and LLM feedback turns. A slower
 single run may still be a win if it removes multiple LLM round trips on the hot
 path.
