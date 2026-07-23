@@ -9,9 +9,9 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tool_compiler_ir::{Effects, Node, Plan, RetryPolicy, ToolLimits, ToolSpec, ValueRef, When};
 use tool_compiler_runtime::{
-    BatchInput, BatchOutput, ConformanceOptions, ErrorMode, KeyRedactor, MemoryCache, ResultMode,
-    RunConfig, RunStatus, Runtime, SkipReason, ToolCapabilities, ToolExecutionError, ToolExecutor,
-    ToolRegistry, TraceStatus, check_adapter_conformance_with,
+    BatchInput, BatchOutput, ConformanceOptions, ErrorMode, KeyRedactor, MemoryCache,
+    OutputProjection, ResultMode, RunConfig, RunStatus, Runtime, SkipReason, ToolCapabilities,
+    ToolExecutionError, ToolExecutor, ToolRegistry, TraceStatus, check_adapter_conformance_with,
 };
 
 #[derive(Default)]
@@ -528,6 +528,38 @@ async fn compact_mode_redaction_and_truncation_shape_the_result() {
     assert!(result.trace.is_empty());
     assert_eq!(result.outputs["secret"]["api_key"], "[redacted]");
     assert_eq!(result.outputs["big"]["$truncated"], true);
+}
+
+#[tokio::test]
+async fn minimal_mode_projects_outputs_and_serializes_only_feedback() {
+    let mut plan = Plan::new();
+    plan.tools.insert("echo".into(), pure_tool());
+    plan.nodes.push(Node::new("rows", "echo").with_input(json!([
+        { "path": "a.rs", "line": 1, "body": "large" },
+        { "path": "b.rs", "line": 2, "body": "large" },
+        { "path": "c.rs", "line": 3, "body": "large" }
+    ])));
+    plan.outputs
+        .insert("matches".into(), ValueRef::output("rows"));
+
+    let result = runtime_with(Default::default())
+        .run_with(
+            plan,
+            RunConfig::new()
+                .with_result_mode(ResultMode::Minimal)
+                .with_output_projection("matches", OutputProjection::default().with_limit(2)),
+        )
+        .await
+        .unwrap();
+    let serialized = serde_json::to_value(result).unwrap();
+
+    assert_eq!(
+        serialized["outputs"]["matches"].as_array().unwrap().len(),
+        2
+    );
+    for omitted in ["node_outputs", "trace", "optimization", "metrics"] {
+        assert!(serialized.get(omitted).is_none(), "{omitted} leaked");
+    }
 }
 
 #[tokio::test]

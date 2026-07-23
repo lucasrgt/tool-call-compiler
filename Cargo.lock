@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-adapter-api"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-adapter-fs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "globset",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-adapter-http"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -1465,7 +1465,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-adapter-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-adapter-shell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "clap",
@@ -1513,7 +1513,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-graph"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-ir"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-optimizer"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-planner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "tool-compiler-runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "jsonschema",
@@ -1866,7 +1866,7 @@ checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jsonschema",
  "serde_json",

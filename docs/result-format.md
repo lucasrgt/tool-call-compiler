@@ -71,10 +71,16 @@ One `started` + one terminal event (`finished` | `failed` | `cache_hit` |
 
 ## Result shaping
 
+- `ResultMode::Minimal` (CLI/MCP `minimal`) returns only `status`, declared
+  `outputs`, `errors`, and `skipped`. Empty optional fields are omitted from
+  JSON. This is the default feedback shape for `run_compiled_program`.
 - `ResultMode::Compact` (CLI `--result-mode compact`, MCP `result_mode`)
   drops `node_outputs` and `trace` entirely: outputs, errors, skips,
   metrics, and the optimization report survive. This is the token-tight
   shape meant for LLM feedback.
+- `RunConfig::with_output_projection` selects dot paths and/or limits each
+  declared output (with `"*"` as a fallback) before redaction, truncation,
+  and serialization.
 - `max_output_bytes` replaces oversized outputs with
   `{"$truncated": true, "bytes": n, "preview": "..."}`.
 - A configured `Redactor` (e.g. `KeyRedactor::default_secret_keys()`) masks

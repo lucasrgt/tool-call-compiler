@@ -1,0 +1,31 @@
+{
+  "capabilities": [
+    {
+      "adapter": "local",
+      "tool": "echo",
+      "description": "Echo one independent benchmark item after an optional simulated latency",
+      "input_schema": {
+        "type": "object",
+        "required": ["index", "value"],
+        "properties": {
+          "index": { "type": "integer" },
+          "value": { "type": "string" },
+          "sleep_ms": { "type": "integer" }
+        },
+        "additionalProperties": false
+      },
+      "effects": {
+        "pure": true,
+        "idempotent": true,
+        "cacheable": true,
+        "batchable": true,
+        "commutative": true
+      },
+      "limits": {
+        "max_concurrency": 100,
+        "batch_size": 100
+      },
+      "version": "e2e-v1"
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tool-call-compiler.dev/schemas/wire-plan.schema.json",
+  "title": "Tool Call Compiler Wire Program",
+  "type": "object",
+  "required": ["v", "c", "n"],
+  "properties": {
+    "v": { "const": 1 },
+    "c": { "type": "string", "minLength": 1 },
+    "m": { "type": "string" },
+    "n": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["i", "t"],
+        "properties": {
+          "i": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+          },
+          "t": { "type": "integer", "minimum": 0, "maximum": 65535 },
+          "a": {},
+          "d": {
+            "type": "array",
+            "items": { "type": "string" },
+            "uniqueItems": true
+          },
+          "e": { "type": "string" },
+          "w": {
+            "type": "object",
+            "required": ["r"],
+            "properties": {
+              "r": { "type": "string" },
+              "e": {},
+              "n": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "o": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "additionalProperties": false
+}

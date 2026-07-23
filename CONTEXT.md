@@ -18,6 +18,22 @@ A higher-level agent-authored description of desired steps. It can omit derived 
 
 Avoid: treating intent as trusted execution input.
 
+## Tool Catalog
+
+A host-owned, fingerprinted mapping from numeric model-facing handles to
+actual tool names, adapters, capabilities, schemas, descriptions, and tags.
+Retrieval returns a small slice while preserving the global handles.
+
+Avoid: allowing a model to author or widen catalog capabilities.
+
+## Wire Plan
+
+A compact model-authored program containing a catalog id, numeric tool
+handles, fresh arguments, dependencies, conditions/fan-out, and requested
+outputs. It lowers into the canonical Plan before validation.
+
+Avoid: replacing the canonical Plan with token-optimized field names.
+
 ## Compiled Tool Graph
 
 A validated and optimized plan executed as one composite tool call from the LLM's perspective. Internally it may run many operations; externally it returns one compact result/trace for the next LLM turn.
@@ -74,6 +90,8 @@ Avoid: treating cache as an optimizer pass.
 
 ## Tool Capability
 
-Registry metadata for a tool, including effects, limits, cost, and optional schemas. Capabilities let runtimes hydrate lightweight plans before optimization without trusting missing semantics.
+Registry metadata for a tool, including effects, limits, cost, version,
+schemas, description, and retrieval tags. Registered values are
+authoritative: model declarations may never widen them.
 
 Avoid: duplicating adapter implementation details in capabilities.

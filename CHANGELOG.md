@@ -1,11 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Model-facing compiler frontend and trust-boundary release.
+
+- Registry capabilities are authoritative whenever present. New
+  `prepare_untrusted` / `run_untrusted_with` reject model-authored plans
+  whose `(adapter, tool)` pair is absent from the trusted registry.
+- Added deterministic `ToolCatalog`, lexical retrieval with compact schema
+  signatures, numeric tool handles, and compact `WirePlan` lowering.
+  Models author fresh inputs/dependencies/outputs; adapters, effects,
+  limits, costs, and versions come only from the host catalog.
+- The MCP server now advertises the two-step fast path
+  `retrieve_compiled_tools` + `run_compiled_program`. Legacy plan/intent/
+  recipe methods remain callable but are hidden and use the untrusted-plan
+  gate.
+- Added the restricted local expression VM: `map`, `filter`, `reduce`,
+  `flatten`, `sort`, `limit`, and `join`, alongside existing builtin
+  transforms. Intermediate results remain inside the compiled run.
+- Added `ResultMode::Minimal` and deterministic output projections. Minimal
+  JSON contains only status, declared outputs, errors, and skips.
+- Added Rust CLI `catalog` / `run-program`, WirePlan JSON Schema, and Node
+  SDK catalog/retrieval/wire APIs.
+- Added a provider-neutral live-model benchmark protocol for 2/5/10/25/100
+  calls, measuring success, total wall time, tokens, turns, invalid plans,
+  tool calls, result size, and cost. It requires a real adapter and has no
+  fake fallback.
 
 Algorithmic performance pass across the compile pipeline and the runtime.
-No API or behavior changes: layers, reports, traces, and results are
-byte-identical; the full suite and the serial-equivalence property tests
-gate the rewrite.
+Layers, reports, traces, and execution results remain gated by the full
+suite and serial-equivalence property tests.
 
 - Layer construction (`safe_layers`) drops the pairwise
   `can_run_with`-per-member scan for per-layer aggregates (read union +

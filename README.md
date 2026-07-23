@@ -2,15 +2,15 @@
 
 An effect-aware optimizing compiler/runtime for agent tool calls.
 
-The project turns explicit tool plans into validated execution graphs,
-applies safe optimization passes, executes the graph through adapters with a
-dependency-driven scheduler, and returns one compact structured result plus
-a trace.
+The project retrieves a small trusted tool catalog, lowers a compact
+model-authored program into a validated execution graph, applies safe
+optimization passes, executes through adapters with a dependency-driven
+scheduler, and returns one minimal structured result.
 
 Operationally, the product is one composite tool call between two LLM turns:
 
 ```text
-LLM -> compiled tool graph -> compact result/trace -> LLM feedback
+LLM -> retrieve catalog -> compact program -> compiled graph -> minimal result
 ```
 
 From the LLM's perspective this replaces repeated loops like:
@@ -32,15 +32,16 @@ context-heavy tool calls. This project moves the safe execution decisions
 into a deterministic runtime:
 
 ```text
-intent/recipe IR -> plan IR -> validation -> optimization -> DAG execution -> result + trace
+compact catalog + WirePlan -> canonical Plan -> validation -> optimization -> DAG execution
 ```
 
 Batching and parallelism are table stakes. The core is **effect-safe
 compilation**: knowing when a call may be reordered, batched, cached,
-retried, deduplicated — or must be left alone. Declarations are per-tool
-with per-node resource templates (`file:{path}`), missing or vacuous
-declarations block optimization instead of permitting it, and failures
-return partial results instead of discarding the run. See
+retried, deduplicated — or must be left alone. Execution properties come
+from the host-owned registry/catalog; a model cannot promote a tool to
+`pure`, `cacheable`, `batchable`, or `idempotent`. Declarations support
+per-node resource templates (`file:{path}`), missing or vacuous metadata
+blocks optimization, and failures return partial results. See
 [docs/effects.md](docs/effects.md) and
 [docs/result-format.md](docs/result-format.md).
 
@@ -52,11 +53,12 @@ return partial results instead of discarding the run. See
   conservative parallel layers.
 - `crates/tool-compiler-optimizer` — dedup/CSE, dead-node elimination,
   batch grouping, cost estimates, explain diagnostics.
-- `crates/tool-compiler-planner` — intents, recipes (`fan_out`,
-  `map_reduce`, `pipeline`, params), opportunity mining.
+- `crates/tool-compiler-planner` — trusted catalogs, lexical tool retrieval,
+  compact `WirePlan` lowering, intents, recipes, opportunity mining.
 - `crates/tool-compiler-runtime` — dependency-driven scheduler, resource
   locks, retry/timeout policies, write-aware cache, partial results,
-  built-in data tools.
+  built-in data/expression tools (`map`, `filter`, `reduce`, `flatten`,
+  `sort`, `limit`, `join`).
 - `crates/tool-compiler-adapter-api` — the executor contract adapters
   implement.
 - `crates/tool-compiler-adapter-{fs,shell,http,mcp}` — built-in adapters.
@@ -73,31 +75,36 @@ cargo run -p tool-compiler-cli -- run-intent examples/dogfood-aerofortress-inten
 cargo run -p tool-compiler-cli -- run-recipe examples/recipe-fanout.json
 cargo run -p tool-compiler-cli -- explain examples/write-conflict.json
 cargo run -p tool-compiler-cli -- bench examples/bench-compiled-tool-calls.json --iterations 3
+cargo run -p tool-compiler-cli -- catalog --runtime-config benchmarks/e2e.runtime.json --query "read repository"
 cargo run -p tool-compiler-cli -- serve-mcp
 ```
 
 The CLI ships a deterministic `local` adapter for examples (`const`, `echo`,
 `write`, `fail`; unknown tools are errors) plus the always-available
-`builtin` adapter (`collect`, `pick`, `merge`, `template`) for pure data
-reshaping between calls.
+`builtin` adapter (`collect`, `pick`, `merge`, `template`, `map`, `filter`,
+`reduce`, `flatten`, `sort`, `limit`, `join`) for pure data reshaping
+between calls.
 
-Useful flags on the run commands: `--result-mode compact` (token-tight
-results), `--on-error continue`, `--timeout-ms`, `--max-output-bytes`,
+Useful flags on the run commands: `--result-mode minimal` (status + declared
+outputs/errors only), `--result-mode compact` (adds metrics/report),
+`--on-error continue`, `--timeout-ms`, `--max-output-bytes`,
 `--param key=value` (recipes), and `-` to read the plan from stdin.
 
 ## MCP server
 
-`serve-mcp` exposes the compiler itself as MCP stdio tools:
+`serve-mcp` advertises only two MCP tools:
 
-- `run_compiled_tool_graph` — execute a Plan.
-- `run_compiled_tool_intent` — compile + execute an intent.
-- `run_compiled_tool_recipe` — compile + execute a recipe (with `params`).
-- `explain_tool_plan` — validate and optimize without executing.
+- `retrieve_compiled_tools` — select relevant tools and return numeric ids,
+  compact argument signatures, and a catalog fingerprint.
+- `run_compiled_program` — execute a catalog-bound DAG as one
+  model-visible call.
 
-`tools/list` embeds the full JSON Schemas, plan failures come back as tool
-results with `isError` and the partial `RunResult` in `structuredContent`,
-malformed input never kills the server, and nested compiler composition is
-refused beyond depth 2 (`TOOL_COMPILER_DEPTH`).
+The former graph/intent/recipe/explain methods remain callable for
+compatibility but are hidden from `tools/list`; model-authored legacy plans
+must resolve every tool through registry-authoritative capabilities.
+Failures come back with partial results, malformed input never kills the
+server, and nested compiler composition is refused beyond depth 2
+(`TOOL_COMPILER_DEPTH`).
 
 For a live MCP filesystem benchmark:
 
@@ -108,18 +115,23 @@ cargo run -p tool-compiler-cli -- bench examples/mcp-filesystem-bench.json --run
 ## Embedding
 
 ```rust
+use tool_compiler_planner::{CatalogSource, ToolCatalog, compile_wire_plan};
 use tool_compiler_runtime::{Runtime, RunConfig, ToolRegistry};
 
 let runtime = Runtime::from_registry(
     ToolRegistry::new().with_adapter("native", my_executor),
 );
+let catalog = ToolCatalog::compile("repo", vec![
+    CatalogSource::new("search", trusted_search_spec),
+])?;
+let plan = compile_wire_plan(wire_program, &catalog)?;
 let prepared = runtime.prepare(plan)?;          // compile once
 let result = runtime.run_prepared(&prepared).await?; // run many times
 ```
 
-`RunConfig` controls failure mode (fail-fast vs continue), result shaping,
-caching, global concurrency, default timeouts, output budgets, redaction,
-cancellation, and a live trace event sink. See
+`RunConfig` controls failure mode, `minimal`/`compact`/`full` results,
+per-output projection, caching, concurrency, timeouts, output budgets,
+redaction, cancellation, and a live trace sink. See
 [docs/getting-started.md](docs/getting-started.md).
 
 ## Adapter contract
@@ -135,6 +147,7 @@ policies, per-tool and global concurrency limits, and conformance checks
 ```powershell
 cargo run -p xtask -- check   # loc, fmt, clippy, examples, release-check, tests, coverage (>=95%)
 npm test                      # SDK: schema generation, cross-language parity, ajv validation
+npm run bench:e2e             # requires a real-model adapter; never fakes one
 ```
 
 ## License

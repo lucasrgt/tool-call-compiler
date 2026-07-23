@@ -146,6 +146,9 @@ pub async fn configured_runtime(config_path: Option<PathBuf>) -> Result<Runtime,
                 if let Some(schema) = capability.input_schema {
                     capabilities = capabilities.with_input_schema(schema);
                 }
+                if let Some(description) = capability.description {
+                    capabilities = capabilities.with_description(description);
+                }
                 registry.register_adapter_tool_capabilities(
                     &server.adapter,
                     &capability.tool,

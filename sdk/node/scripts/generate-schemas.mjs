@@ -25,6 +25,8 @@ export const PLAN_SCHEMA = ${load("plan.schema.json")} as const;
 export const INTENT_SCHEMA = ${load("intent.schema.json")} as const;
 
 export const RECIPE_SCHEMA = ${load("recipe.schema.json")} as const;
+
+export const WIRE_PLAN_SCHEMA = ${load("wire-plan.schema.json")} as const;
 `;
 
 writeFileSync(outFile, body);

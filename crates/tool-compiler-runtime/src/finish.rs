@@ -9,7 +9,7 @@ use tool_compiler_ir::NodeId;
 
 use crate::engine::Engine;
 use crate::refs::resolve_value_ref;
-use crate::result::{RunResult, RunStatus, SkipReason, shape_output};
+use crate::result::{RunResult, RunStatus, SkipReason, project_output, shape_output};
 use crate::scheduler::resolution_error;
 use crate::{ResultMode, RuntimeError};
 
@@ -57,12 +57,21 @@ impl Engine {
         let outputs = outputs
             .into_iter()
             .map(|(name, value)| {
+                let projection = self
+                    .config
+                    .output_projections
+                    .get(&name)
+                    .or_else(|| self.config.output_projections.get("*"));
+                let value = match projection {
+                    Some(projection) => project_output(value, projection),
+                    None => value,
+                };
                 let shaped = shape_output(&name, value, redactor.as_ref(), max_bytes);
                 (name, shaped)
             })
             .collect();
         let node_outputs: BTreeMap<NodeId, Value> = match self.config.result_mode {
-            ResultMode::Compact => BTreeMap::new(),
+            ResultMode::Compact | ResultMode::Minimal => BTreeMap::new(),
             ResultMode::Full => self
                 .outputs
                 .into_iter()
@@ -77,7 +86,7 @@ impl Engine {
                 .collect(),
         };
         let trace = match self.config.result_mode {
-            ResultMode::Compact => Vec::new(),
+            ResultMode::Compact | ResultMode::Minimal => Vec::new(),
             ResultMode::Full => self.trace,
         };
 
@@ -90,6 +99,11 @@ impl Engine {
             RunStatus::Failed
         };
 
+        let (optimization, metrics) = match self.config.result_mode {
+            ResultMode::Minimal => (Default::default(), Default::default()),
+            ResultMode::Full | ResultMode::Compact => (self.optimization, self.metrics),
+        };
+
         Ok(RunResult {
             status,
             outputs,
@@ -97,8 +111,8 @@ impl Engine {
             errors: self.errors,
             skipped: self.skipped,
             trace,
-            optimization: self.optimization,
-            metrics: self.metrics,
+            optimization,
+            metrics,
         })
     }
 }

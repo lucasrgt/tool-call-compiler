@@ -8,6 +8,7 @@
   "scripts": {
     "build": "npm run build --workspace @tool-compiler/sdk-node",
     "bench:suite": "node scripts/run-benchmark-suite.mjs",
+    "bench:e2e": "node scripts/run-agent-e2e-benchmark.mjs",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",
     "test": "npm run test --workspace @tool-compiler/sdk-node"

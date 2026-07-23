@@ -14,20 +14,21 @@ use crate::builtin::{BuiltinExecutor, register_builtin_capabilities};
 /// pure data tools (`collect`, `pick`, `merge`, `template`).
 pub const BUILTIN_ADAPTER: &str = "builtin";
 
-/// Registry metadata for one tool: effects, limits, cost, version, schemas.
+/// Registry metadata for one tool: trusted execution properties plus
+/// model-facing discovery metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCapabilities {
-    /// Effects hydrated into plans that omit them.
+    /// Authoritative effects. Agent-authored declarations never override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<Effects>,
-    /// Limits hydrated into plans that omit them.
+    /// Authoritative scheduler limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<ToolLimits>,
-    /// Cost hydrated into plans that omit them.
+    /// Authoritative cost metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<ToolCost>,
-    /// Tool behavior version hydrated into plans that omit it.
+    /// Authoritative tool behavior version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// JSON Schema each resolved input is validated against before dispatch.
@@ -36,6 +37,12 @@ pub struct ToolCapabilities {
     /// JSON Schema of the tool output (documentation; not enforced).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
+    /// Human description used by catalog retrieval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Retrieval hints such as `filesystem`, `search`, or `read`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub tags: BTreeSet<String>,
 }
 
 impl ToolCapabilities {
@@ -73,6 +80,36 @@ impl ToolCapabilities {
         self.input_schema = Some(schema);
         self
     }
+
+    /// Attaches an output schema for model-facing discovery.
+    pub fn with_output_schema(mut self, schema: Value) -> Self {
+        self.output_schema = Some(schema);
+        self
+    }
+
+    /// Attaches a human description for model-facing discovery.
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Attaches retrieval tags.
+    pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = tags.into_iter().map(Into::into).collect();
+        self
+    }
+}
+
+/// One adapter-scoped tool registration suitable for building a trusted
+/// model-facing catalog.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RegisteredTool {
+    /// Adapter that executes the tool.
+    pub adapter: String,
+    /// Actual tool name passed to the adapter.
+    pub tool: String,
+    /// Trusted capabilities and discovery metadata.
+    pub capabilities: ToolCapabilities,
 }
 
 /// Maps adapter names to executors and tools to capabilities.
@@ -186,14 +223,53 @@ impl ToolRegistry {
         self.capabilities.get(tool)
     }
 
-    /// Fills missing effects/limits/cost/version on plan tools from the
-    /// registered capabilities.
+    /// Applies registered metadata authoritatively.
+    ///
+    /// When capabilities exist, every execution-relevant field is replaced,
+    /// including replacing an agent claim with `None`. This is deliberately
+    /// conservative: absence in the trusted registry never means an
+    /// untrusted plan may assert safety.
     pub(crate) fn apply_capabilities(&self, plan: &mut Plan) {
         for (tool, spec) in &mut plan.tools {
             if let Some(capabilities) = self.capabilities_for(&spec.adapter, tool) {
                 merge_capabilities(spec, capabilities);
             }
         }
+    }
+
+    /// Applies authoritative capabilities and rejects every tool without a
+    /// trusted registry entry. Use this for plans authored by a model or any
+    /// other untrusted caller.
+    pub(crate) fn apply_untrusted_capabilities(&self, plan: &mut Plan) -> Result<(), Vec<String>> {
+        let mut missing = Vec::new();
+        for (tool, spec) in &mut plan.tools {
+            match self.capabilities_for(&spec.adapter, tool) {
+                Some(capabilities) => merge_capabilities(spec, capabilities),
+                None => missing.push(format!("{}:{}", spec.adapter, tool)),
+            }
+        }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(missing)
+        }
+    }
+
+    /// Adapter-scoped tools in deterministic order. Unscoped capabilities
+    /// are excluded because they do not identify which executor owns a tool.
+    pub fn registered_tools(&self) -> Vec<RegisteredTool> {
+        self.adapter_capabilities
+            .iter()
+            .flat_map(|(adapter, tools)| {
+                tools
+                    .iter()
+                    .map(move |(tool, capabilities)| RegisteredTool {
+                        adapter: adapter.clone(),
+                        tool: tool.clone(),
+                        capabilities: capabilities.clone(),
+                    })
+            })
+            .collect()
     }
 
     pub(crate) fn executor(&self, adapter: &str) -> Option<Arc<dyn ToolExecutor>> {
@@ -228,18 +304,10 @@ impl ToolRegistry {
 }
 
 fn merge_capabilities(spec: &mut ToolSpec, capabilities: &ToolCapabilities) {
-    if spec.effects.is_none() {
-        spec.effects = capabilities.effects.clone();
-    }
-    if spec.limits.is_none() {
-        spec.limits = capabilities.limits.clone();
-    }
-    if spec.cost.is_none() {
-        spec.cost = capabilities.cost.clone();
-    }
-    if spec.version.is_none() {
-        spec.version = capabilities.version.clone();
-    }
+    spec.effects = capabilities.effects.clone();
+    spec.limits = capabilities.limits.clone();
+    spec.cost = capabilities.cost.clone();
+    spec.version = capabilities.version.clone();
 }
 
 #[cfg(test)]
@@ -313,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn hydration_fills_only_missing_fields() {
+    fn registered_capabilities_are_authoritative() {
         use tool_compiler_ir::{Effects, Node, Plan, ToolSpec};
 
         let registry = ToolRegistry::new().with_tool_capabilities(
@@ -333,7 +401,43 @@ mod tests {
 
         let spec = &plan.tools["echo"];
         assert!(spec.effects.as_ref().unwrap().pure);
-        // Plan-declared metadata wins over registry hydration.
-        assert_eq!(spec.version.as_deref(), Some("from-plan"));
+        assert_eq!(spec.version.as_deref(), Some("from-registry"));
+    }
+
+    #[test]
+    fn untrusted_plans_require_registered_capabilities() {
+        use tool_compiler_ir::{Effects, Node, Plan, ToolSpec};
+
+        let registry = ToolRegistry::new();
+        let mut plan = Plan::new();
+        plan.tools.insert(
+            "danger".into(),
+            ToolSpec::new("shell").with_effects(Effects::pure()),
+        );
+        plan.nodes.push(Node::new("a", "danger"));
+
+        let missing = registry
+            .apply_untrusted_capabilities(&mut plan)
+            .unwrap_err();
+
+        assert_eq!(missing, vec!["shell:danger"]);
+    }
+
+    #[test]
+    fn registered_tools_are_adapter_scoped_and_deterministic() {
+        let mut registry = ToolRegistry::new();
+        registry.register_adapter_tool_capabilities(
+            "mcp.repo",
+            "search",
+            ToolCapabilities::new().with_description("Search the repository"),
+        );
+
+        let tools = registry.registered_tools();
+
+        assert!(tools.iter().any(|tool| {
+            tool.adapter == "mcp.repo"
+                && tool.tool == "search"
+                && tool.capabilities.description.as_deref() == Some("Search the repository")
+        }));
     }
 }

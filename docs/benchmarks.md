@@ -66,3 +66,40 @@ Wall-clock speed is only one metric. The product value is strongest when the
 compiled run also reduces model-visible calls and LLM feedback turns. A slower
 single run may still be a win if it removes multiple LLM round trips on the hot
 path.
+
+## Live model end-to-end benchmark
+
+The host-only suite above isolates runtime behavior. The live benchmark adds
+the model, schemas, plan generation, invalid-plan rate, result payload, turns,
+and cost for 2, 5, 10, 25, and 100 calls:
+
+```powershell
+$env:TOOL_COMPILER_E2E_ADAPTER = "path/to/real-model-adapter"
+$env:TOOL_COMPILER_E2E_MODEL = "provider/model-name"
+npm run bench:e2e
+```
+
+There is intentionally no fake-model fallback. The adapter is an executable
+that reads one JSON request from stdin and writes one JSON response:
+
+```json
+{
+  "success": true,
+  "wall_ms": 812,
+  "input_tokens": 1200,
+  "output_tokens": 180,
+  "schema_tokens": 240,
+  "turns": 1,
+  "tool_calls": 1,
+  "invalid_plans": 0,
+  "cost_usd": 0.0021,
+  "program": { "v": 1, "c": "runtime@...", "n": [], "o": {} }
+}
+```
+
+It receives `mode: "native"` or `mode: "compiled"`. Native mode must drive
+the real provider tool loop and report its end-to-end measurement. Compiled
+mode must ask the real model for one WirePlan; the benchmark executes that
+program itself and adds runtime wall time/result size. Reports land in
+`reports/e2e/summary.{json,md}` with success rate, wall time, token usage,
+turns, tool calls, invalid-plan rate, and cost.

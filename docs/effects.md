@@ -5,6 +5,19 @@ parallelization, batching, caching, deduplication, retry — happens only when
 the declared effects prove it safe. This guide covers how to declare them
 well.
 
+## Trust boundary
+
+Effect declarations are host policy, not model output. Register them in
+`ToolRegistry` and build the model-facing `ToolCatalog` from that registry.
+`WirePlan` contains only numeric handles and call data, so it cannot claim
+purity or widen concurrency. If a host still accepts a raw model-authored
+Plan/Intent/Recipe, it must use `prepare_untrusted` or
+`run_untrusted_with`: every tool requires a registry entry, and all
+execution metadata is replaced by the authoritative registered value.
+
+`Runtime::prepare` remains the trusted internal-IR entry point for hosts
+that construct Plans themselves.
+
 ## The declaration
 
 ```json

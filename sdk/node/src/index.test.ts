@@ -10,16 +10,20 @@ import {
     INTENT_SCHEMA,
     PLAN_SCHEMA,
     RECIPE_SCHEMA,
+    WIRE_PLAN_SCHEMA,
     collectRefNodes,
     compileIntent,
+    compileCatalog,
     compileRecipe,
     compileRecipeWithParams,
+    compileWirePlan,
     fanOutRef,
     intent,
     literal,
     plan,
     pure,
     readOnly,
+    retrieveCatalog,
     ref,
     tc,
     valueRef,
@@ -28,6 +32,7 @@ import {
     type Json,
     type Plan,
     type RunResult,
+    type WirePlan,
 } from "./index.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -77,6 +82,55 @@ test("built plans validate against the plan schema", () => {
         .toJSON();
 
     assert.equal(validate(built), true, JSON.stringify(validate.errors));
+});
+
+test("compact catalog retrieves and lowers a trusted wire program", () => {
+    const catalog = compileCatalog("repo", [
+        {
+            name: "read_file",
+            spec: readOnly("fs", ["file:{path}"]),
+            description: "Read a repository file",
+            input_schema: {
+                type: "object",
+                required: ["path"],
+                properties: {
+                    path: { type: "string" },
+                    start: { type: "integer" },
+                },
+            },
+            tags: ["filesystem", "read"],
+        },
+        {
+            name: "search",
+            spec: readOnly("code", ["repo"]),
+            description: "Search code symbols",
+        },
+    ]);
+    const retrieved = retrieveCatalog(catalog, "read repository file", 4);
+    assert.equal(retrieved.c, catalog.id);
+    assert.equal(retrieved.t[0]?.n, "read_file");
+    assert.equal(retrieved.t[0]?.a, "(path!:string,start?:int)");
+
+    const read = catalog.tools.find((tool) => tool.name === "read_file")!;
+    const search = catalog.tools.find((tool) => tool.name === "search")!;
+    const wire: WirePlan = {
+        v: 1,
+        c: catalog.id,
+        n: [
+            { i: "s", t: search.id, a: { q: "Runtime" } },
+            { i: "r", t: read.id, a: { path: { $: "s.path" } } },
+        ],
+        o: { result: "r" },
+    };
+    const validateWire = ajv().compile(WIRE_PLAN_SCHEMA as unknown as object);
+    assert.equal(validateWire(wire), true, JSON.stringify(validateWire.errors));
+
+    const lowered = compileWirePlan(wire, catalog);
+    assert.deepEqual(lowered.nodes[1]?.input, {
+        path: { $ref: "s.output.path" },
+    });
+    assert.equal(lowered.outputs.result, "r.output");
+    assert.equal(lowered.tools.read_file?.adapter, "fs");
 });
 
 test("schema constants match the /schemas source files", () => {

@@ -18,9 +18,12 @@ use tool_compiler_ir::{
     validate_node_id,
 };
 
+mod catalog;
 mod mining;
 mod recipes;
+mod wire;
 
+pub use catalog::{CatalogEntry, CatalogSource, CompactCatalog, CompactTool, ToolCatalog};
 pub use mining::{
     DEFAULT_MIN_OCCURRENCES, ObservedCall, Suggestion, SuggestionKind, suggest_recipes,
 };
@@ -28,6 +31,7 @@ pub use recipes::{
     FanOutRecipe, MapReduceRecipe, PipelineRecipe, PipelineStep, Recipe, RecipePlan,
     compile_recipe, compile_recipe_with_params,
 };
+pub use wire::{WIRE_VERSION, WireError, WireNode, WirePlan, WireWhen, compile_wire_plan};
 
 /// A higher-level agent-authored description of desired steps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

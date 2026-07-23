@@ -24,7 +24,7 @@ the same artifact external users get.
 
 ## Harness Dogfood Recipes
 
-Good first flows:
+Primary flows:
 
 - Knowledge fan-out: query/read/store groups that currently appear as several
   consecutive MCP calls.
@@ -36,13 +36,13 @@ Name recipes with `RecipePlan.name`. `recipe` is the execution shape; `name` is
 the human label the harness should show in transcripts, opportunity reports, and
 benchmark tables.
 
-Consecutive manual groups of 3+ compatible tool calls should be surfaced as
-compiler opportunities. They are the real-world "before" signal: convert them to
-`run_compiled_tool_recipe` when the calls are independent or can be expressed as
-a DAG. The detection itself now lives upstream: feed the observed calls to
-`tool_compiler_planner::suggest_recipes` (or `tool-compiler suggest calls.json`)
-and it returns ready fan-out recipes with the observed inputs as items.
+The Harness should build one trusted `ToolCatalog` from its native/MCP
+registry, retrieve only relevant tools for the current request, and expose
+`run_compiled_program` as the normal multi-call path. A compact WirePlan
+replaces repeated model/tool loops; recipe mining remains a diagnostic for
+discovering recurring shapes, not the primary execution mechanism.
 
-The host adapter should register precise capabilities for each harness tool:
-effects, cacheability, batchability, limits, and cost. Plans can then omit most
-metadata and let the runtime hydrate it from the registry.
+The host adapter must register precise capabilities for every catalog tool:
+effects, cacheability, batchability, limits, cost, schemas, description, and
+tags. Model-authored legacy plans go through `run_untrusted_with`; catalog
+programs receive trusted specs during lowering.

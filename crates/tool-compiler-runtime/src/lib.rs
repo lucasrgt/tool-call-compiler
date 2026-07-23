@@ -42,10 +42,10 @@ pub use conformance::{
     ConformanceCheck, ConformanceOptions, ConformanceReport, check_adapter_conformance,
     check_adapter_conformance_with,
 };
-pub use registry::{BUILTIN_ADAPTER, ToolCapabilities, ToolRegistry};
+pub use registry::{BUILTIN_ADAPTER, RegisteredTool, ToolCapabilities, ToolRegistry};
 pub use result::{
-    KeyRedactor, Redactor, ResultMode, RunMetrics, RunResult, RunStatus, SkipReason, TraceEvent,
-    TraceStatus,
+    KeyRedactor, OutputProjection, Redactor, ResultMode, RunMetrics, RunResult, RunStatus,
+    SkipReason, TraceEvent, TraceStatus,
 };
 pub use tool_compiler_adapter_api::{BatchInput, BatchOutput, ToolExecutionError, ToolExecutor};
 
@@ -87,6 +87,8 @@ pub struct RunConfig {
     pub events: Option<UnboundedSender<TraceEvent>>,
     /// Redacts node outputs before they leave the runtime.
     pub redactor: Option<Arc<dyn Redactor>>,
+    /// Per-declared-output projections. `"*"` is the fallback projection.
+    pub output_projections: BTreeMap<String, OutputProjection>,
 }
 
 impl RunConfig {
@@ -149,6 +151,16 @@ impl RunConfig {
     /// Attaches an output redactor.
     pub fn with_redactor(mut self, redactor: impl Redactor + 'static) -> Self {
         self.redactor = Some(Arc::new(redactor));
+        self
+    }
+
+    /// Projects one declared output before redaction/truncation/serialization.
+    pub fn with_output_projection(
+        mut self,
+        output: impl Into<String>,
+        projection: OutputProjection,
+    ) -> Self {
+        self.output_projections.insert(output.into(), projection);
         self
     }
 }
@@ -232,6 +244,19 @@ impl Runtime {
     /// times with [`Runtime::run_prepared`] without re-optimizing.
     pub fn prepare(&self, mut plan: Plan) -> Result<PreparedPlan, RuntimeError> {
         self.registry.apply_capabilities(&mut plan);
+        self.prepare_hydrated(plan)
+    }
+
+    /// Hydrates an untrusted plan exclusively from registry-authoritative
+    /// capabilities and optimizes it once.
+    pub fn prepare_untrusted(&self, mut plan: Plan) -> Result<PreparedPlan, RuntimeError> {
+        self.registry
+            .apply_untrusted_capabilities(&mut plan)
+            .map_err(|tools| RuntimeError::UntrustedTools { tools })?;
+        self.prepare_hydrated(plan)
+    }
+
+    fn prepare_hydrated(&self, plan: Plan) -> Result<PreparedPlan, RuntimeError> {
         let (plan, graph, report) = optimize(plan)?.into_parts();
         let data_deps = Arc::new(engine::collect_data_deps(&plan));
         Ok(PreparedPlan {
@@ -250,6 +275,17 @@ impl Runtime {
     /// Optimizes and executes `plan` with an explicit configuration.
     pub async fn run_with(&self, plan: Plan, config: RunConfig) -> Result<RunResult, RuntimeError> {
         let prepared = self.prepare(plan)?;
+        self.run_prepared_with(&prepared, config).await
+    }
+
+    /// Executes a model-authored plan after requiring trusted capabilities
+    /// for every referenced `(adapter, tool)` pair.
+    pub async fn run_untrusted_with(
+        &self,
+        plan: Plan,
+        config: RunConfig,
+    ) -> Result<RunResult, RuntimeError> {
+        let prepared = self.prepare_untrusted(plan)?;
         self.run_prepared_with(&prepared, config).await
     }
 
@@ -345,6 +381,12 @@ pub enum RuntimeError {
     MissingAdapter {
         /// The missing adapter name.
         adapter: String,
+    },
+    /// A model-authored plan referenced tools absent from the trusted registry.
+    #[error("untrusted plan references tools without registered capabilities: {tools:?}")]
+    UntrustedTools {
+        /// Missing `adapter:tool` pairs.
+        tools: Vec<String>,
     },
     /// A registered input schema is itself invalid.
     #[error("input schema for tool '{tool}' is invalid: {message}")]

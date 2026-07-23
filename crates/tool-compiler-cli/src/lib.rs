@@ -14,8 +14,8 @@ use tool_compiler_graph::validate;
 use tool_compiler_ir::Plan;
 use tool_compiler_optimizer::{explain, optimize};
 use tool_compiler_planner::{
-    DEFAULT_MIN_OCCURRENCES, IntentPlan, ObservedCall, RecipePlan, compile_intent,
-    compile_recipe_with_params, suggest_recipes,
+    DEFAULT_MIN_OCCURRENCES, IntentPlan, ObservedCall, RecipePlan, WirePlan, compile_intent,
+    compile_recipe_with_params, compile_wire_plan, suggest_recipes,
 };
 use tool_compiler_runtime::{
     ConformanceOptions, ErrorMode, ResultMode, RunConfig, check_adapter_conformance_with,
@@ -68,6 +68,9 @@ pub enum CliError {
     /// Intent/recipe lowering failed.
     #[error(transparent)]
     Planner(#[from] tool_compiler_planner::PlannerError),
+    /// Compact catalog/wire lowering failed.
+    #[error(transparent)]
+    Wire(#[from] tool_compiler_planner::WireError),
     /// Execution failed at the infrastructure level.
     #[error(transparent)]
     Runtime(#[from] tool_compiler_runtime::RuntimeError),
@@ -123,6 +126,7 @@ pub struct Cli {
 enum ResultModeArg {
     Full,
     Compact,
+    Minimal,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -152,9 +156,11 @@ struct RunArgs {
 impl RunArgs {
     fn config(&self) -> RunConfig {
         let mut config = RunConfig::new();
-        if matches!(self.result_mode, ResultModeArg::Compact) {
-            config = config.with_result_mode(ResultMode::Compact);
-        }
+        config = config.with_result_mode(match self.result_mode {
+            ResultModeArg::Full => ResultMode::Full,
+            ResultModeArg::Compact => ResultMode::Compact,
+            ResultModeArg::Minimal => ResultMode::Minimal,
+        });
         if matches!(self.on_error, OnErrorArg::Continue) {
             config = config.with_on_error(ErrorMode::Continue);
         }
@@ -205,6 +211,23 @@ enum Command {
     /// Execute a plan.
     Run {
         plan: PathBuf,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// Retrieve a compact catalog slice from the configured runtime.
+    Catalog {
+        /// Natural-language tool intent.
+        #[arg(long, default_value = "")]
+        query: String,
+        /// Maximum tools returned.
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+        #[arg(long = "runtime-config", alias = "mcp-config")]
+        runtime_config: Option<PathBuf>,
+    },
+    /// Lower and execute a compact catalog-bound program.
+    RunProgram {
+        program: PathBuf,
         #[command(flatten)]
         run: RunArgs,
     },
@@ -308,6 +331,22 @@ async fn execute(cli: Cli) -> Result<(), CliError> {
         Command::Run { plan, run } => {
             let plan: Plan = read_json(&plan)?;
             let runtime = configured_runtime(run.runtime_config.clone()).await?;
+            print_json(&runtime.run_with(plan, run.config()).await?)?;
+        }
+        Command::Catalog {
+            query,
+            limit,
+            runtime_config,
+        } => {
+            let runtime = configured_runtime(runtime_config).await?;
+            let catalog = serve::catalog_from_runtime(&runtime);
+            print_json(&catalog.retrieve(&query, limit))?;
+        }
+        Command::RunProgram { program, run } => {
+            let program: WirePlan = read_json(&program)?;
+            let runtime = configured_runtime(run.runtime_config.clone()).await?;
+            let catalog = serve::catalog_from_runtime(&runtime);
+            let plan = compile_wire_plan(program, &catalog)?;
             print_json(&runtime.run_with(plan, run.config()).await?)?;
         }
         Command::Bench {

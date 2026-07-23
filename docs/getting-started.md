@@ -7,7 +7,8 @@ entry points, from tightest to loosest integration.
 ## 1. Embed the Rust runtime
 
 ```rust
-use tool_compiler_ir::{Effects, ToolLimits};
+use tool_compiler_ir::{Effects, ToolLimits, ToolSpec};
+use tool_compiler_planner::{CatalogSource, ToolCatalog, compile_wire_plan};
 use tool_compiler_runtime::{
     ErrorMode, KeyRedactor, ResultMode, RunConfig, Runtime, ToolCapabilities, ToolRegistry,
 };
@@ -30,6 +31,24 @@ registry.register_adapter_tool_capabilities(
 );
 let runtime = Runtime::from_registry(registry);
 
+// Build the model-facing catalog from the same trusted metadata.
+let catalog = ToolCatalog::compile("docs", vec![
+    CatalogSource::new(
+        "search_docs",
+        ToolSpec::new("native").with_effects(Effects {
+            batchable: true,
+            ..Effects::read_only(["docs:{corpus}"])
+        }),
+    )
+    .with_description("Search documentation")
+    .with_input_schema(serde_json::json!({
+        "type": "object",
+        "required": ["query"],
+        "properties": { "query": { "type": "string" } }
+    })),
+])?;
+let plan = compile_wire_plan(wire_program, &catalog)?;
+
 // Compile once, run many times.
 let prepared = runtime.prepare(plan)?;
 let result = runtime
@@ -37,7 +56,7 @@ let result = runtime
         &prepared,
         RunConfig::new()
             .with_on_error(ErrorMode::Continue)
-            .with_result_mode(ResultMode::Compact)
+            .with_result_mode(ResultMode::Minimal)
             .with_default_timeout_ms(30_000)
             .with_max_output_bytes(16 * 1024)
             .with_redactor(KeyRedactor::default_secret_keys()),
@@ -45,28 +64,42 @@ let result = runtime
     .await?;
 ```
 
-Plans can omit effects/limits/cost/version for tools the registry knows —
-the runtime hydrates them before optimizing. Failures return a partial
-`RunResult` (see [result-format.md](result-format.md)); declare effects per
-[effects.md](effects.md).
+Canonical Plans are a trusted internal IR. For any raw plan authored by a
+model, use `prepare_untrusted` / `run_untrusted_with`: every tool must exist
+in the registry and its execution metadata is replaced authoritatively.
+WirePlan lowering is safer by construction because it contains no adapter or
+effect fields. Failures still return a partial `RunResult`.
 
 ## 2. TypeScript SDK
 
 ```ts
 import { tc } from "@tool-compiler/sdk-node";
 
-const recipe = tc
-  .recipe(
-    tc.fanOutRef("read_file", tc.valueRef("search", ["hits"]), { inputKey: "path" }),
-  )
-  .name("read every hit")
-  .tool("read_file", tc.effects.readOnly("fs.repo", ["file:{path}"]))
-  .toJSON();
-
-const plan = tc.compileRecipe(recipe); // identical output to the Rust planner
+const catalog = tc.compileCatalog("repo", [
+  {
+    name: "read_file",
+    spec: tc.effects.readOnly("fs.repo", ["file:{path}"]),
+    description: "Read a repository file",
+    input_schema: {
+      type: "object",
+      required: ["path"],
+      properties: { path: { type: "string" } },
+    },
+  },
+]);
+const tools = tc.retrieveCatalog(catalog, "read repository file");
+const plan = tc.compileWirePlan(
+  {
+    v: 1,
+    c: tools.c,
+    n: [{ i: "r", t: tools.t[0].i, a: { path: "README.md" } }],
+    o: { result: "r" },
+  },
+  catalog,
+);
 ```
 
-The SDK builds and compiles plans/intents/recipes with exact Rust parity
+The SDK builds catalogs and compact programs plus plans/intents/recipes
 (shared golden fixtures under `tests/parity/`), exposes the generated JSON
 Schemas, and can execute plans through an installed CLI via
 `tc.runPlanViaCli(plan)`.
@@ -77,10 +110,9 @@ Schemas, and can execute plans through an installed CLI via
 cargo run -p tool-compiler-cli -- serve-mcp --runtime-config examples/runtime.config.example.json
 ```
 
-Exposes `run_compiled_tool_graph`, `run_compiled_tool_intent`,
-`run_compiled_tool_recipe`, and `explain_tool_plan`. Use MCP when the host
-cannot embed Rust directly; prefer direct embedding to avoid an extra
-model-visible hop.
+Advertises `retrieve_compiled_tools` and `run_compiled_program`. The first
+returns a compact relevant catalog; the second executes the whole DAG as one
+model-visible call. Use MCP when the host cannot embed Rust directly.
 
 The runtime config file binds adapters (`mcp` with optional
 `hydrate: true` to derive capabilities from the server's `tools/list`,

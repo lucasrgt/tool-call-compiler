@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tool_compiler_adapter_api::ToolExecutionError;
 use tool_compiler_ir::NodeId;
 use tool_compiler_optimizer::OptimizationReport;
@@ -24,6 +24,7 @@ pub struct RunResult {
     /// Declared plan outputs that could be resolved.
     pub outputs: BTreeMap<String, Value>,
     /// Raw output of every executed node (empty in compact mode).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_outputs: BTreeMap<NodeId, Value>,
     /// Tool-level failures by node.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -32,10 +33,13 @@ pub struct RunResult {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skipped: BTreeMap<NodeId, SkipReason>,
     /// Execution trace (empty in compact mode).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trace: Vec<TraceEvent>,
     /// What the optimizer did to the plan.
+    #[serde(default, skip_serializing_if = "is_default_optimization")]
     pub optimization: OptimizationReport,
     /// Aggregate execution metrics.
+    #[serde(default, skip_serializing_if = "is_default_metrics")]
     pub metrics: RunMetrics,
 }
 
@@ -97,6 +101,38 @@ pub enum ResultMode {
     /// report; node outputs and trace are dropped. This is the shape meant
     /// for LLM feedback: compact by construction.
     Compact,
+    /// Only status, declared outputs, errors, and skips. Compiler reports,
+    /// metrics, node outputs, and trace stay out of the model transcript.
+    Minimal,
+}
+
+/// Deterministic projection applied to one declared output before it leaves
+/// the runtime.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutputProjection {
+    /// Dot paths to retain. Empty keeps the whole value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub select: Vec<String>,
+    /// Maximum array elements or object fields to retain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+impl OutputProjection {
+    /// Selects the given dot paths.
+    pub fn selecting(paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            select: paths.into_iter().map(Into::into).collect(),
+            limit: None,
+        }
+    }
+
+    /// Limits array elements or object fields.
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
 }
 
 /// One execution trace event.
@@ -286,6 +322,51 @@ pub(crate) fn shape_output(
     }
 }
 
+pub(crate) fn project_output(value: Value, projection: &OutputProjection) -> Value {
+    let selected = if projection.select.is_empty() {
+        value
+    } else {
+        let mut output = Map::new();
+        for path in &projection.select {
+            if let Some(found) = value_at_path(&value, path) {
+                output.insert(path.clone(), found.clone());
+            }
+        }
+        Value::Object(output)
+    };
+
+    match (selected, projection.limit) {
+        (Value::Array(mut values), Some(limit)) => {
+            values.truncate(limit);
+            Value::Array(values)
+        }
+        (Value::Object(values), Some(limit)) => {
+            Value::Object(values.into_iter().take(limit).collect())
+        }
+        (value, _) => value,
+    }
+}
+
+fn value_at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = value;
+    for segment in path.split('.').filter(|segment| !segment.is_empty()) {
+        current = match current {
+            Value::Object(map) => map.get(segment)?,
+            Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+fn is_default_optimization(report: &OptimizationReport) -> bool {
+    report == &OptimizationReport::default()
+}
+
+fn is_default_metrics(metrics: &RunMetrics) -> bool {
+    metrics == &RunMetrics::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +408,25 @@ mod tests {
         assert_eq!(value["error"], "boom");
         assert_eq!(value["duration_ms"], 5);
         assert!(value["at_ms"].is_u64());
+    }
+
+    #[test]
+    fn projection_selects_and_limits_before_serialization() {
+        let projected = project_output(
+            json!({
+                "items": [{ "id": 1 }, { "id": 2 }, { "id": 3 }],
+                "secret": "drop"
+            }),
+            &OutputProjection::selecting(["items"]).with_limit(1),
+        );
+
+        assert_eq!(
+            projected,
+            json!({ "items": [{ "id": 1 }, { "id": 2 }, { "id": 3 }] })
+        );
+        assert!(projected.get("secret").is_none());
+
+        let limited = project_output(json!([1, 2, 3]), &OutputProjection::default().with_limit(2));
+        assert_eq!(limited, json!([1, 2]));
     }
 }

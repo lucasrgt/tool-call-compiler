@@ -1,7 +1,7 @@
 {
   "name": "@tool-compiler/sdk-node",
-  "version": "0.2.0",
-  "description": "TypeScript builder SDK for tool-compiler plans, intents, and recipes.",
+  "version": "0.3.0",
+  "description": "TypeScript SDK for trusted catalogs, compact wire programs, plans, intents, and recipes.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lucasrgt/tool-call-compiler.git",

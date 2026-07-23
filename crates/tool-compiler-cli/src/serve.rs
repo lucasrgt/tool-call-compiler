@@ -1,10 +1,14 @@
 //! The compiler as an MCP stdio server.
 //!
-//! Tools: `run_compiled_tool_graph`, `run_compiled_tool_intent`,
-//! `run_compiled_tool_recipe` (with `params`), and `explain_tool_plan`
-//! (validate + optimization report, no execution). `tools/list` embeds the
-//! full public JSON Schemas so a model authoring plans sees the exact
-//! shapes.
+//! The default model surface is deliberately small:
+//!
+//! - `retrieve_compiled_tools` returns a relevant compact catalog slice.
+//! - `run_compiled_program` lowers one compact wire program through the
+//!   trusted catalog and executes its complete graph.
+//!
+//! Legacy graph/intent/recipe tools remain callable for compatibility but
+//! are not advertised in `tools/list`; their model-authored plans execute
+//! only when every tool has registry-authoritative capabilities.
 //!
 //! Robustness rules: malformed JSON gets a `-32700` response instead of
 //! killing the server; requests are handled concurrently; notifications are
@@ -15,21 +19,27 @@
 //! Recursion guard: the server reads [`DEPTH_ENV_VAR`] (set by the MCP
 //! adapter when it spawns children) and refuses `tools/call` beyond depth 2.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tool_compiler_adapter_mcp::DEPTH_ENV_VAR;
-use tool_compiler_ir::Plan;
+use tool_compiler_ir::{Plan, ToolSpec};
 use tool_compiler_optimizer::explain;
-use tool_compiler_planner::{IntentPlan, RecipePlan, compile_intent, compile_recipe_with_params};
-use tool_compiler_runtime::{ErrorMode, ResultMode, RunConfig, Runtime};
+use tool_compiler_planner::{
+    CatalogSource, IntentPlan, RecipePlan, ToolCatalog, WirePlan, compile_intent,
+    compile_recipe_with_params, compile_wire_plan,
+};
+use tool_compiler_runtime::{ErrorMode, OutputProjection, ResultMode, RunConfig, Runtime};
 
 use crate::CliError;
 
 /// Model-visible tool names served (and blocked inside the runtime to stop
 /// self-recursion through a misconfigured adapter).
-pub const SERVED_TOOLS: [&str; 4] = [
+pub const SERVED_TOOLS: [&str; 6] = [
+    "retrieve_compiled_tools",
+    "run_compiled_program",
     "run_compiled_tool_graph",
     "run_compiled_tool_intent",
     "run_compiled_tool_recipe",
@@ -42,6 +52,7 @@ pub const MAX_DEPTH: u32 = 2;
 /// Server state shared across concurrent requests.
 pub struct ServeState {
     runtime: Runtime,
+    catalog: ToolCatalog,
     depth: u32,
 }
 
@@ -52,12 +63,22 @@ impl ServeState {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(0);
-        Self { runtime, depth }
+        let catalog = catalog_from_runtime(&runtime);
+        Self {
+            runtime,
+            catalog,
+            depth,
+        }
     }
 
     #[cfg(test)]
     fn with_depth(runtime: Runtime, depth: u32) -> Self {
-        Self { runtime, depth }
+        let catalog = catalog_from_runtime(&runtime);
+        Self {
+            runtime,
+            catalog,
+            depth,
+        }
     }
 }
 
@@ -163,83 +184,132 @@ fn initialize_result(params: Option<&Value>) -> Value {
     })
 }
 
-fn schemas() -> &'static (Value, Value, Value) {
-    static SCHEMAS: OnceLock<(Value, Value, Value)> = OnceLock::new();
-    SCHEMAS.get_or_init(|| {
-        let parse = |raw: &str| serde_json::from_str(raw).expect("bundled schemas are valid JSON");
-        (
-            parse(include_str!("../../../schemas/plan.schema.json")),
-            parse(include_str!("../../../schemas/intent.schema.json")),
-            parse(include_str!("../../../schemas/recipe.schema.json")),
-        )
-    })
-}
-
-fn run_options_properties() -> Value {
+fn run_options_properties() -> serde_json::Map<String, Value> {
     json!({
         "result_mode": {
             "description": "How much detail the result carries.",
-            "enum": ["full", "compact"]
+            "enum": ["minimal", "compact", "full"]
         },
         "on_error": {
             "description": "Failure handling: stop scheduling (fail_fast) or keep independent branches running (continue).",
             "enum": ["fail_fast", "continue"]
+        },
+        "projections": {
+            "description": "Optional output projections keyed by declared output name; '*' is the fallback.",
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "select": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer", "minimum": 0 }
+                },
+                "additionalProperties": false
+            }
         }
     })
+    .as_object()
+    .expect("object")
+    .clone()
 }
 
 fn tools_list() -> Value {
-    let (plan_schema, intent_schema, recipe_schema) = schemas();
-    let with_options = |required: &str, schema: &Value| {
-        let mut properties = json!({ required: schema });
-        if let (Value::Object(properties_map), Value::Object(options)) =
-            (&mut properties, run_options_properties())
-        {
-            properties_map.extend(options);
-        }
-        json!({
+    let mut program_properties = json!({
+        "program": {
             "type": "object",
-            "required": [required],
-            "properties": properties
-        })
-    };
+            "required": ["v", "c", "n"],
+            "properties": {
+                "v": { "const": 1 },
+                "c": { "type": "string" },
+                "m": { "type": "string" },
+                "n": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["i", "t"],
+                        "properties": {
+                            "i": { "type": "string" },
+                            "t": { "type": "integer", "minimum": 0, "maximum": 65535 },
+                            "a": {},
+                            "d": { "type": "array", "items": { "type": "string" } },
+                            "e": { "type": "string" },
+                            "w": {
+                                "type": "object",
+                                "required": ["r"],
+                                "properties": {
+                                    "r": { "type": "string" },
+                                    "e": {},
+                                    "n": { "type": "boolean" }
+                                },
+                                "additionalProperties": false
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "o": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                }
+            },
+            "additionalProperties": false
+        }
+    });
+    program_properties
+        .as_object_mut()
+        .expect("object")
+        .extend(run_options_properties());
 
     json!({
         "tools": [{
-            "name": "run_compiled_tool_graph",
-            "title": "Run compiled tool graph",
-            "description": "Execute a tool-call-compiler Plan as one composite tool call; partial results survive node failures.",
-            "inputSchema": with_options("plan", plan_schema)
-        }, {
-            "name": "run_compiled_tool_intent",
-            "title": "Run compiled tool intent",
-            "description": "Compile an agent intent (refs + after ordering) into a Plan and execute it as one composite tool call.",
-            "inputSchema": with_options("intent", intent_schema)
-        }, {
-            "name": "run_compiled_tool_recipe",
-            "title": "Run compiled tool recipe",
-            "description": "Compile a high-level recipe (fan_out, map_reduce, pipeline; optional params) into a Plan and execute it.",
+            "name": "retrieve_compiled_tools",
+            "title": "Retrieve compiled tools",
+            "description": "Retrieve the smallest relevant catalog slice. Returns numeric tool ids and compact argument signatures for run_compiled_program.",
             "inputSchema": {
                 "type": "object",
-                "required": ["recipe"],
                 "properties": {
-                    "recipe": recipe_schema,
-                    "params": { "type": "object", "description": "Values for declared recipe parameters." },
-                    "result_mode": { "enum": ["full", "compact"] },
-                    "on_error": { "enum": ["fail_fast", "continue"] }
-                }
+                    "query": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 64 }
+                },
+                "additionalProperties": false
             }
         }, {
-            "name": "explain_tool_plan",
-            "title": "Explain a tool plan",
-            "description": "Validate and optimize a Plan WITHOUT executing it: layers, optimization report, and why nodes were not parallelized.",
+            "name": "run_compiled_program",
+            "title": "Run compiled program",
+            "description": "Execute a compact catalog-bound DAG as one model-visible call. Use {'$':'node.path'} refs; builtin map/filter/reduce/flatten/sort/limit/join keep intermediates outside model context.",
             "inputSchema": {
                 "type": "object",
-                "required": ["plan"],
-                "properties": { "plan": plan_schema }
+                "required": ["program"],
+                "properties": program_properties
             }
         }]
     })
+}
+
+pub(crate) fn catalog_from_runtime(runtime: &Runtime) -> ToolCatalog {
+    let sources = runtime
+        .registry()
+        .registered_tools()
+        .into_iter()
+        .map(|registered| {
+            let capabilities = registered.capabilities;
+            CatalogSource {
+                name: registered.tool,
+                spec: ToolSpec {
+                    adapter: registered.adapter,
+                    effects: capabilities.effects,
+                    limits: capabilities.limits,
+                    cost: capabilities.cost,
+                    version: capabilities.version,
+                },
+                description: capabilities.description,
+                input_schema: capabilities.input_schema,
+                output_schema: capabilities.output_schema,
+                tags: capabilities.tags,
+            }
+        })
+        .collect();
+    ToolCatalog::compile("runtime", sources)
+        .expect("registry cannot contain duplicate scoped tools")
 }
 
 async fn call_tool(state: &ServeState, message: &Value) -> Value {
@@ -269,13 +339,46 @@ async fn try_call_tool(state: &ServeState, message: &Value) -> Result<Value, Str
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let plan: Plan = match name {
+    if name == "retrieve_compiled_tools" {
+        let query = arguments.get("query").and_then(Value::as_str).unwrap_or("");
+        let limit = arguments
+            .get("limit")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(8);
+        let catalog = state.catalog.retrieve(query, limit);
+        return Ok(json!({
+            "content": [{
+                "type": "text",
+                "text": format!("catalog={} tools={}", catalog.catalog, catalog.tools.len())
+            }],
+            "structuredContent": catalog,
+            "isError": false
+        }));
+    }
+
+    let (plan, untrusted): (Plan, bool) = match name {
+        "run_compiled_program" => {
+            let program = arguments
+                .get("program")
+                .cloned()
+                .ok_or("run_compiled_program requires arguments.program".to_owned())?;
+            let program: WirePlan =
+                serde_json::from_value(program).map_err(|error| error.to_string())?;
+            (
+                compile_wire_plan(program, &state.catalog).map_err(|error| error.to_string())?,
+                false,
+            )
+        }
         "run_compiled_tool_graph" | "explain_tool_plan" => {
             let plan = arguments
                 .get("plan")
                 .cloned()
                 .ok_or_else(|| format!("{name} requires arguments.plan"))?;
-            serde_json::from_value(plan).map_err(|error| error.to_string())?
+            (
+                serde_json::from_value(plan).map_err(|error| error.to_string())?,
+                true,
+            )
         }
         "run_compiled_tool_intent" => {
             let intent = arguments
@@ -284,7 +387,10 @@ async fn try_call_tool(state: &ServeState, message: &Value) -> Result<Value, Str
                 .ok_or("run_compiled_tool_intent requires arguments.intent".to_owned())?;
             let intent: IntentPlan =
                 serde_json::from_value(intent).map_err(|error| error.to_string())?;
-            compile_intent(intent).map_err(|error| error.to_string())?
+            (
+                compile_intent(intent).map_err(|error| error.to_string())?,
+                true,
+            )
         }
         "run_compiled_tool_recipe" => {
             let recipe = arguments
@@ -300,7 +406,10 @@ async fn try_call_tool(state: &ServeState, message: &Value) -> Result<Value, Str
                     .collect(),
                 _ => Default::default(),
             };
-            compile_recipe_with_params(recipe, params).map_err(|error| error.to_string())?
+            (
+                compile_recipe_with_params(recipe, params).map_err(|error| error.to_string())?,
+                true,
+            )
         }
         other => return Err(format!("unknown tool '{other}'")),
     };
@@ -321,12 +430,18 @@ async fn try_call_tool(state: &ServeState, message: &Value) -> Result<Value, Str
         }));
     }
 
-    let config = run_config_from(&arguments);
-    let result = state
-        .runtime
-        .run_with(plan, config)
-        .await
-        .map_err(|error| error.to_string())?;
+    let default_mode = if name == "run_compiled_program" {
+        ResultMode::Minimal
+    } else {
+        ResultMode::Full
+    };
+    let config = run_config_from(&arguments, default_mode)?;
+    let result = if untrusted {
+        state.runtime.run_untrusted_with(plan, config).await
+    } else {
+        state.runtime.run_with(plan, config).await
+    }
+    .map_err(|error| error.to_string())?;
 
     let is_error = result.status == tool_compiler_runtime::RunStatus::Failed;
     let summary = format!(
@@ -345,15 +460,26 @@ async fn try_call_tool(state: &ServeState, message: &Value) -> Result<Value, Str
     }))
 }
 
-fn run_config_from(arguments: &Value) -> RunConfig {
-    let mut config = RunConfig::new();
-    if arguments.get("result_mode").and_then(Value::as_str) == Some("compact") {
-        config = config.with_result_mode(ResultMode::Compact);
-    }
+fn run_config_from(arguments: &Value, default_mode: ResultMode) -> Result<RunConfig, String> {
+    let mode = match arguments.get("result_mode").and_then(Value::as_str) {
+        Some("full") => ResultMode::Full,
+        Some("compact") => ResultMode::Compact,
+        Some("minimal") => ResultMode::Minimal,
+        None => default_mode,
+        Some(other) => return Err(format!("unknown result_mode '{other}'")),
+    };
+    let mut config = RunConfig::new().with_result_mode(mode);
     if arguments.get("on_error").and_then(Value::as_str) == Some("continue") {
         config = config.with_on_error(ErrorMode::Continue);
     }
-    config
+    if let Some(projections) = arguments.get("projections") {
+        let projections: BTreeMap<String, OutputProjection> =
+            serde_json::from_value(projections.clone()).map_err(|error| error.to_string())?;
+        for (output, projection) in projections {
+            config = config.with_output_projection(output, projection);
+        }
+    }
+    Ok(config)
 }
 
 fn tool_failure(message: impl Into<String>) -> Value {
@@ -377,13 +503,22 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use tool_compiler_runtime::Runtime;
+    use tool_compiler_ir::Effects;
+    use tool_compiler_runtime::{Runtime, ToolCapabilities, ToolRegistry};
 
     use super::*;
     use crate::local::LocalExecutor;
 
     fn state() -> ServeState {
-        ServeState::new(Runtime::single_adapter("local", LocalExecutor))
+        let mut registry = ToolRegistry::new().with_adapter("local", LocalExecutor);
+        for tool in ["echo", "fail"] {
+            registry.register_adapter_tool_capabilities(
+                "local",
+                tool,
+                ToolCapabilities::new().with_effects(Effects::pure()),
+            );
+        }
+        ServeState::new(Runtime::from_registry(registry))
     }
 
     fn plan_json() -> Value {
@@ -483,7 +618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_embeds_the_full_schemas() {
+    async fn tools_list_exposes_only_the_compact_frontend() {
         let response = handle_message(
             &state(),
             json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
@@ -492,11 +627,87 @@ mod tests {
         .unwrap();
 
         let tools = response["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
-        assert_eq!(
-            tools[0]["inputSchema"]["properties"]["plan"]["title"],
-            "Tool Call Compiler Plan"
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "retrieve_compiled_tools");
+        assert_eq!(tools[1]["name"], "run_compiled_program");
+        assert!(serde_json::to_string(tools).unwrap().len() < 5_000);
+    }
+
+    #[tokio::test]
+    async fn retrieves_tools_and_runs_a_compact_program_with_minimal_feedback() {
+        let state = state();
+        let retrieved = handle_message(
+            &state,
+            call(
+                "retrieve_compiled_tools",
+                json!({ "query": "filter map join arrays", "limit": 8 }),
+            ),
+        )
+        .await
+        .unwrap();
+        let compact = &retrieved["result"]["structuredContent"];
+        assert_eq!(compact["c"], state.catalog.id());
+        assert!(
+            compact["t"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["n"] == "filter")
         );
+        assert!(!compact.to_string().contains("effects"));
+
+        let id = |name: &str| {
+            state
+                .catalog
+                .entries()
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .id
+        };
+        let response = handle_message(
+            &state,
+            call(
+                "run_compiled_program",
+                json!({
+                    "program": {
+                        "v": 1,
+                        "c": state.catalog.id(),
+                        "n": [
+                            {
+                                "i": "f", "t": id("filter"),
+                                "a": {
+                                    "items": [
+                                        { "name": "Ada", "ok": true },
+                                        { "name": "Bob", "ok": false },
+                                        { "name": "Lin", "ok": true }
+                                    ],
+                                    "where": { "path": "ok", "equals": true }
+                                }
+                            },
+                            {
+                                "i": "m", "t": id("map"),
+                                "a": { "items": { "$": "f" }, "path": "name" }
+                            },
+                            {
+                                "i": "j", "t": id("join"),
+                                "a": { "items": { "$": "m" }, "separator": ", " }
+                            }
+                        ],
+                        "o": { "answer": "j" }
+                    }
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+
+        let result = &response["result"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"]["outputs"]["answer"], "Ada, Lin");
+        assert!(result["structuredContent"].get("metrics").is_none());
+        assert!(result["structuredContent"].get("optimization").is_none());
+        assert!(result["structuredContent"].get("trace").is_none());
     }
 
     #[tokio::test]

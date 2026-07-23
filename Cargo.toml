@@ -20,7 +20,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lucasrgt/tool-call-compiler"
 rust-version = "1.96"
-version = "0.2.0"
+version = "0.3.0"
 
 [workspace.dependencies]
 async-trait = "0.1.88"
@@ -35,16 +35,16 @@ thiserror = "2.0.12"
 tokio = { version = "1.45.1", features = ["io-util", "io-std", "macros", "process", "rt-multi-thread", "sync", "time"] }
 tokio-util = "0.7"
 tracing = "0.1"
-tool-compiler-adapter-api = { version = "0.2.0", path = "crates/tool-compiler-adapter-api" }
-tool-compiler-adapter-fs = { version = "0.2.0", path = "crates/tool-compiler-adapter-fs" }
-tool-compiler-adapter-http = { version = "0.2.0", path = "crates/tool-compiler-adapter-http" }
-tool-compiler-adapter-mcp = { version = "0.2.0", path = "crates/tool-compiler-adapter-mcp" }
-tool-compiler-adapter-shell = { version = "0.2.0", path = "crates/tool-compiler-adapter-shell" }
-tool-compiler-graph = { version = "0.2.0", path = "crates/tool-compiler-graph" }
-tool-compiler-ir = { version = "0.2.0", path = "crates/tool-compiler-ir" }
-tool-compiler-optimizer = { version = "0.2.0", path = "crates/tool-compiler-optimizer" }
-tool-compiler-planner = { version = "0.2.0", path = "crates/tool-compiler-planner" }
-tool-compiler-runtime = { version = "0.2.0", path = "crates/tool-compiler-runtime" }
+tool-compiler-adapter-api = { version = "0.3.0", path = "crates/tool-compiler-adapter-api" }
+tool-compiler-adapter-fs = { version = "0.3.0", path = "crates/tool-compiler-adapter-fs" }
+tool-compiler-adapter-http = { version = "0.3.0", path = "crates/tool-compiler-adapter-http" }
+tool-compiler-adapter-mcp = { version = "0.3.0", path = "crates/tool-compiler-adapter-mcp" }
+tool-compiler-adapter-shell = { version = "0.3.0", path = "crates/tool-compiler-adapter-shell" }
+tool-compiler-graph = { version = "0.3.0", path = "crates/tool-compiler-graph" }
+tool-compiler-ir = { version = "0.3.0", path = "crates/tool-compiler-ir" }
+tool-compiler-optimizer = { version = "0.3.0", path = "crates/tool-compiler-optimizer" }
+tool-compiler-planner = { version = "0.3.0", path = "crates/tool-compiler-planner" }
+tool-compiler-runtime = { version = "0.3.0", path = "crates/tool-compiler-runtime" }
 
 [workspace.lints.rust]
 missing_docs = "warn"

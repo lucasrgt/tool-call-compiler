@@ -10,11 +10,17 @@
  * of truth) into `schemas.gen.ts` at build time.
  */
 
-export { INTENT_SCHEMA, PLAN_SCHEMA, RECIPE_SCHEMA } from "./schemas.gen.js";
+export {
+    INTENT_SCHEMA,
+    PLAN_SCHEMA,
+    RECIPE_SCHEMA,
+    WIRE_PLAN_SCHEMA,
+} from "./schemas.gen.js";
 import {
     INTENT_SCHEMA as PLAN_INTENT_SCHEMA,
     PLAN_SCHEMA as PLAN_PLAN_SCHEMA,
     RECIPE_SCHEMA as PLAN_RECIPE_SCHEMA,
+    WIRE_PLAN_SCHEMA as PLAN_WIRE_PLAN_SCHEMA,
 } from "./schemas.gen.js";
 
 export interface RefValue {
@@ -74,6 +80,67 @@ export interface ToolCapabilities {
     version?: string;
     input_schema?: Json;
     output_schema?: Json;
+    description?: string;
+    tags?: string[];
+}
+
+/** Host-owned catalog source. Models never author this shape. */
+export interface CatalogSource {
+    name: string;
+    spec: ToolSpec;
+    description?: string;
+    input_schema?: Json;
+    output_schema?: Json;
+    tags?: string[];
+}
+
+/** One trusted tool in a compiled catalog. */
+export interface CatalogEntry extends CatalogSource {
+    id: number;
+}
+
+/** Full host-owned catalog used to lower compact wire programs. */
+export interface ToolCatalog {
+    id: string;
+    tools: CatalogEntry[];
+}
+
+/** Model-facing retrieved catalog entry. */
+export interface CompactTool {
+    i: number;
+    n: string;
+    d?: string;
+    a: string;
+}
+
+/** Model-facing retrieved catalog slice. */
+export interface CompactCatalog {
+    c: string;
+    t: CompactTool[];
+}
+
+export interface WireWhen {
+    r: string;
+    e?: Json;
+    n?: boolean;
+}
+
+export interface WireNode {
+    i: string;
+    t: number;
+    a?: Json;
+    d?: string[];
+    e?: string;
+    w?: WireWhen;
+}
+
+/** Compact catalog-bound program. */
+export interface WirePlan {
+    v: 1;
+    c: string;
+    m?: string;
+    n: WireNode[];
+    o?: Record<string, string>;
 }
 
 /** Runtime condition gating a node. */
@@ -245,12 +312,12 @@ export interface RunMetrics {
 export interface RunResult {
     status: RunStatus;
     outputs: Record<string, Json>;
-    node_outputs: Record<string, Json>;
+    node_outputs?: Record<string, Json>;
     errors?: Record<string, ToolExecutionError>;
     skipped?: Record<string, SkipReason>;
-    trace: TraceEvent[];
-    optimization: OptimizationReport;
-    metrics: RunMetrics;
+    trace?: TraceEvent[];
+    optimization?: OptimizationReport;
+    metrics?: RunMetrics;
 }
 
 export interface ConformanceCheck {
@@ -657,6 +724,246 @@ export function compileIntent(intentPlan: IntentPlan): Plan {
     return orderPlanKeys(compiled);
 }
 
+/** Compiles trusted tool sources into a deterministic numeric catalog. */
+export function compileCatalog(namespace: string, sources: CatalogSource[]): ToolCatalog {
+    const ordered = sources
+        .map((source) => ({
+            ...structuredClone(source),
+            tags: source.tags ? [...source.tags].sort() : undefined,
+        }))
+        .sort(
+            (left, right) =>
+                left.spec.adapter.localeCompare(right.spec.adapter) ||
+                left.name.localeCompare(right.name),
+        );
+    for (let index = 1; index < ordered.length; index += 1) {
+        const previous = ordered[index - 1]!;
+        const current = ordered[index]!;
+        if (
+            previous.spec.adapter === current.spec.adapter &&
+            previous.name === current.name
+        ) {
+            throw new Error(
+                `duplicate catalog tool '${current.spec.adapter}:${current.name}'`,
+            );
+        }
+    }
+    if (ordered.length > 65_536) {
+        throw new Error(`catalog has ${ordered.length} tools; maximum is 65536`);
+    }
+    const hash = fnv1a64(stableJson([namespace, ordered]));
+    return {
+        id: `${namespace}@${hash}`,
+        tools: ordered.map((source, id) => ({ id, ...source })),
+    };
+}
+
+/** Retrieves a compact catalog slice while preserving global numeric ids. */
+export function retrieveCatalog(
+    catalogValue: ToolCatalog,
+    query: string,
+    limit = 8,
+): CompactCatalog {
+    const terms = tokenize(query);
+    const tools = catalogValue.tools
+        .map((tool) => ({ tool, score: retrievalScore(tool, terms) }))
+        .filter(({ score }) => terms.length === 0 || score > 0)
+        .sort((left, right) => right.score - left.score || left.tool.id - right.tool.id)
+        .slice(0, Math.max(1, Math.min(64, limit)))
+        .map(({ tool }) => ({
+            i: tool.id,
+            n: tool.name,
+            ...(tool.description ? { d: tool.description } : {}),
+            a: compactSchema(tool.input_schema),
+        }));
+    return { c: catalogValue.id, t: tools };
+}
+
+/**
+ * Lowers a compact model-authored program into the canonical trusted Plan.
+ * Adapter/effect metadata comes exclusively from `catalogValue`.
+ */
+export function compileWirePlan(wire: WirePlan, catalogValue: ToolCatalog): Plan {
+    if (wire.v !== 1) {
+        throw new Error(`unsupported wire version '${String(wire.v)}'`);
+    }
+    if (wire.c !== catalogValue.id) {
+        throw new Error(
+            `catalog mismatch: expected '${catalogValue.id}', got '${wire.c}'`,
+        );
+    }
+    const byId = new Map(catalogValue.tools.map((tool) => [tool.id, tool]));
+    const seen = new Set<string>();
+    const tools: Record<string, ToolSpec> = {};
+    const nodes = wire.n.map((node): NodeSpec => {
+        validateNodeId(node.i);
+        if (seen.has(node.i)) {
+            throw new Error(`duplicate wire node id '${node.i}'`);
+        }
+        seen.add(node.i);
+        const tool = byId.get(node.t);
+        if (!tool) {
+            throw new Error(`unknown catalog tool id '${node.t}'`);
+        }
+        const existing = tools[tool.name];
+        if (existing && stableJson(existing) !== stableJson(tool.spec)) {
+            throw new Error(
+                `program uses ambiguous tool name '${tool.name}' from multiple adapters`,
+            );
+        }
+        tools[tool.name] = structuredClone(tool.spec);
+        return {
+            id: node.i,
+            tool: tool.name,
+            input: expandWireRefs(node.a ?? {}),
+            ...(node.d?.length ? { depends_on: [...node.d] } : {}),
+            ...(node.e ? { for_each: canonicalWireRef(node.e) } : {}),
+            ...(node.w
+                ? {
+                      when: {
+                          ref: canonicalWireRef(node.w.r),
+                          ...(node.w.e !== undefined
+                              ? { equals: structuredClone(node.w.e) }
+                              : {}),
+                          ...(node.w.n ? { not: true } : {}),
+                      },
+                  }
+                : {}),
+        };
+    });
+    const outputs = Object.fromEntries(
+        Object.entries(wire.o ?? {}).map(([name, reference]) => [
+            name,
+            canonicalWireRef(reference),
+        ]),
+    );
+    return orderPlanKeys({
+        version: "0",
+        ...(wire.m ? { name: wire.m } : {}),
+        tools,
+        nodes,
+        outputs,
+    });
+}
+
+function canonicalWireRef(reference: string): string {
+    const canonical = reference.includes(".output")
+        ? reference
+        : reference.includes(".")
+          ? `${reference.split(".", 1)[0]}.output.${reference.slice(reference.indexOf(".") + 1)}`
+          : `${reference}.output`;
+    parseRef(canonical);
+    return canonical;
+}
+
+function expandWireRefs(value: Json): Json {
+    if (value === null || typeof value !== "object") {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map(expandWireRefs);
+    }
+    if ("$literal" in value && Object.keys(value).length === 1) {
+        return structuredClone(value);
+    }
+    if ("$" in value && Object.keys(value).length === 1) {
+        const reference = value.$;
+        if (typeof reference !== "string") {
+            throw new Error("compact '$' reference must be a string");
+        }
+        return { $ref: canonicalWireRef(reference) };
+    }
+    return Object.fromEntries(
+        Object.entries(value).map(([key, nested]) => [key, expandWireRefs(nested)]),
+    );
+}
+
+function tokenize(value: string): string[] {
+    return value
+        .toLocaleLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(Boolean);
+}
+
+function retrievalScore(tool: CatalogEntry, terms: string[]): number {
+    const name = tool.name.toLocaleLowerCase();
+    const adapter = tool.spec.adapter.toLocaleLowerCase();
+    const description = tool.description?.toLocaleLowerCase() ?? "";
+    const tags = (tool.tags ?? []).map((tag) => tag.toLocaleLowerCase());
+    return terms.reduce((score, term) => {
+        if (name === term) score += 80;
+        else if (name.includes(term)) score += 30;
+        if (tags.some((tag) => tag === term)) score += 24;
+        else if (tags.some((tag) => tag.includes(term))) score += 12;
+        if (adapter.includes(term)) score += 8;
+        if (description.includes(term)) score += 5;
+        return score;
+    }, 0);
+}
+
+function compactSchema(schema: Json | undefined): string {
+    if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+        return "(object)";
+    }
+    const properties =
+        "properties" in schema &&
+        schema.properties &&
+        typeof schema.properties === "object" &&
+        !Array.isArray(schema.properties)
+            ? schema.properties
+            : undefined;
+    if (!properties) {
+        return "(object)";
+    }
+    const required = new Set(
+        "required" in schema && Array.isArray(schema.required)
+            ? schema.required.filter(
+                  (value): value is string => typeof value === "string",
+              )
+            : [],
+    );
+    const fields = Object.entries(properties).map(([name, field]) => {
+        const marker = required.has(name) ? "!" : "?";
+        const kind =
+            field &&
+            typeof field === "object" &&
+            !Array.isArray(field) &&
+            "type" in field &&
+            typeof field.type === "string"
+                ? field.type === "integer"
+                    ? "int"
+                    : field.type
+                : "json";
+        return `${name}${marker}:${kind}`;
+    });
+    const signature = `(${fields.join(",")})`;
+    return signature.length > 512 ? `${signature.slice(0, 511)}…` : signature;
+}
+
+function stableJson(value: unknown): string {
+    if (value === null || typeof value !== "object") {
+        return JSON.stringify(value) ?? "null";
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map(stableJson).join(",")}]`;
+    }
+    const object = value as Record<string, unknown>;
+    return `{${Object.keys(object)
+        .filter((key) => object[key] !== undefined)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${stableJson(object[key])}`)
+        .join(",")}}`;
+}
+
+function fnv1a64(value: string): string {
+    let hash = 0xcbf29ce484222325n;
+    for (const byte of new TextEncoder().encode(value)) {
+        hash ^= BigInt(byte);
+        hash = BigInt.asUintN(64, hash * 0x100000001b3n);
+    }
+    return hash.toString(16).padStart(16, "0");
+}
+
 /** Reorders plan keys to the canonical serialization order used by Rust. */
 function orderPlanKeys(compiled: Plan): Plan {
     const ordered: Plan = { version: compiled.version } as Plan;
@@ -884,6 +1191,9 @@ export const tc = {
     compileIntent,
     compileRecipe,
     compileRecipeWithParams,
+    compileCatalog,
+    retrieveCatalog,
+    compileWirePlan,
     ref,
     literal,
     valueRef,
@@ -900,4 +1210,5 @@ export const tc = {
     PLAN_SCHEMA: PLAN_PLAN_SCHEMA,
     INTENT_SCHEMA: PLAN_INTENT_SCHEMA,
     RECIPE_SCHEMA: PLAN_RECIPE_SCHEMA,
+    WIRE_PLAN_SCHEMA: PLAN_WIRE_PLAN_SCHEMA,
 };
